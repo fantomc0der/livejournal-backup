@@ -118,8 +118,10 @@ jobs:
           # Without this the action runs its own setup-bun for Bun 1.3.6, which
           # installs into the same directory and replaces the pinned Bun.
           path_to_bun_executable: ${{ steps.bun.outputs.bun-path }}
+          # With a prompt the action adds no tools of its own, so the file
+          # tools have to be listed for Claude to edit package.json.
           claude_args: |
-            --allowedTools "Bash(gh api:*),Bash(bun install:*),Bash(bun run build:*),Bash(bun test:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(gh pr create:*)"
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(gh api:*),Bash(gh pr create:*),Bash(bun:*),Bash(git:*)"
           prompt: |
             REPO: ${{ github.repository }}
             BRANCH: ${{ env.BRANCH }}
@@ -136,7 +138,7 @@ jobs:
 
             4. Run `bun --version`. It must print ${{ env.BUN_VERSION }}, the Bun this workflow installed for the repository's lockfile. If it prints anything else, stop without committing or opening a pull request. Otherwise run `bun install` to update bun.lock. Never edit bun.lock by hand.
 
-            5. Run `bun test` to confirm no tests broke. If tests break due to a version bump, investigate the breaking change and fix the code, or pick the lowest patched version that passes tests. Do not skip or delete tests.
+            5. Run `bun run check` (typecheck and tests) to confirm nothing broke. If it fails due to a version bump, investigate the breaking change and fix the code, or pick the lowest patched version that passes. Do not skip or delete tests.
 
             6. Run `bun run build` to confirm the build still succeeds.
 
