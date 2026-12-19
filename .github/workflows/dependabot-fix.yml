@@ -21,8 +21,10 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          count=$(gh api "repos/$REPO/dependabot/alerts" \
-            --jq '[.[] | select(.state == "open")] | length')
+          # gh applies --jq to each page separately, so this prints one length
+          # per page and awk adds them up.
+          count=$(gh api --paginate "repos/$REPO/dependabot/alerts?state=open&per_page=100" \
+            --jq 'length' | awk '{ s += $1 } END { print s + 0 }')
           echo "open_count=$count" >> "$GITHUB_OUTPUT"
           if [ "$count" = "0" ]; then
             echo "No open Dependabot alerts. Nothing to do."
@@ -87,7 +89,7 @@ jobs:
             You are resolving open Dependabot security alerts for this repository. Here are your instructions:
 
             1. Fetch the list of open alerts:
-               gh api "repos/${{ github.repository }}/dependabot/alerts" --jq '[.[] | select(.state == "open")]'
+               gh api --paginate "repos/${{ github.repository }}/dependabot/alerts?state=open&per_page=100"
 
             2. For each alert, identify the affected package and the recommended fix (usually a version bump in package.json).
 
