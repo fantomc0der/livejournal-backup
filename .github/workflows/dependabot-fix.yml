@@ -1,5 +1,19 @@
 name: Dependabot Fix
 
+# The scheduled fix for Dependabot security alerts. See docs/pr-automation.md.
+#
+# Dependabot security updates and version updates are off in this repository
+# by choice, so an alert stays open until this workflow or a person acts on
+# it. Once a month the job counts the open alerts and, when there are any,
+# has Claude open one pull request that resolves them. The job then marks
+# that pull request ready for review, which hands it to the same gate as
+# every other pull request: Claude PR Review, then auto-merge.yml.
+#
+# GitHub disables a scheduled workflow in a public repository after 60 days
+# without repository activity, and this workflow's own runs do not count.
+# When that happens, `gh workflow enable dependabot-fix.yml` turns it back
+# on.
+
 on:
   schedule:
     # First day of each month at 09:17 UTC
@@ -114,6 +128,8 @@ jobs:
           git checkout -b "$branch"
           echo "BRANCH=$branch" >> "$GITHUB_ENV"
 
+      # Keep this pin in step with claude-review.yml; the reason for it is
+      # recorded there.
       - name: Resolve Dependabot alerts with Claude
         if: steps.alerts.outputs.open_count != '0'
         uses: anthropics/claude-code-action@v1.0.88
