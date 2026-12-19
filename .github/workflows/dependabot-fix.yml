@@ -102,7 +102,9 @@ jobs:
         if: steps.alerts.outputs.open_count != '0'
         run: |
           set -euo pipefail
-          branch="dependabot-fix/scheduled-$(date -u +%Y-%m-%d)"
+          # The run id and attempt keep a second run on the same day from
+          # pushing onto a branch an earlier run left behind.
+          branch="dependabot-fix/scheduled-$(date -u +%Y-%m-%d)-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           git checkout -b "$branch"
           echo "BRANCH=$branch" >> "$GITHUB_ENV"
 
@@ -149,13 +151,49 @@ jobs:
             8. Push the branch:
                git push origin "${{ env.BRANCH }}"
 
-            9. Open a pull request against main with this exact title format (replace N with the actual count):
+            9. Open a pull request against main as a draft (`gh pr create --draft`) with this exact title format (replace N with the actual count):
                "chore: resolve N Dependabot security alert(s) [SCHEDULED]"
 
                Body should list each resolved alert (package, old version, new version, CVE/advisory ID if available).
+
+               Leave the pull request a draft. The workflow marks it ready for review after you finish.
 
             Important constraints:
             - Never use `@ts-ignore`, `@ts-expect-error`, or `as any`.
             - Do not hard-wrap prose at a fixed column width anywhere.
             - Do not include any real usernames in committed content.
             - If you cannot resolve an alert without breaking tests or the build, note it clearly in the PR body but still open the PR for the alerts you could resolve.
+
+      - name: Require the fix pull request and send it to review
+        if: steps.alerts.outputs.open_count != '0'
+        env:
+          GH_TOKEN: ${{ secrets.PR_AUTOMATION_PAT }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          pr=$(gh pr list --repo "$REPO" --state open --base main --head "$BRANCH" \
+            --json number --jq '.[0].number // empty')
+          if [ -z "$pr" ]; then
+            echo "::error::Claude finished without opening a pull request from $BRANCH. The alerts are still open; read the log of the previous step."
+            exit 1
+          fi
+
+          # Claude PR Review starts on `ready_for_review`, an event only a
+          # draft can produce. The prompt asks for a draft. If the pull request
+          # was opened ready instead, enforce-draft.yml is converting it in a
+          # parallel run, so wait for the draft state before marking it ready.
+          draft=false
+          for _ in $(seq 1 30); do
+            draft=$(gh pr view "$pr" --repo "$REPO" --json isDraft --jq '.isDraft')
+            if [ "$draft" = "true" ]; then
+              break
+            fi
+            sleep 10
+          done
+          if [ "$draft" != "true" ]; then
+            echo "::error::Pull request #$pr was opened ready for review and enforce-draft.yml did not convert it to a draft within 5 minutes, so no review has started. Convert it to a draft and mark it ready again to start one."
+            exit 1
+          fi
+
+          gh pr ready "$pr" --repo "$REPO"
+          echo "Pull request #$pr is ready for review. Claude PR Review runs next, and auto-merge.yml merges it on a PASS with green checks."
