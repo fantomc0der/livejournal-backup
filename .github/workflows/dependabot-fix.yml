@@ -95,14 +95,14 @@ jobs:
 
             3. Update package.json to resolve all alerts. Prefer the minimum version that satisfies each advisory — do not pin to exact versions unless the package is currently exact-pinned.
 
-            4. Run `bun install` to update bun.lockb.
+            4. Run `bun install` to update bun.lock.
 
             5. Run `bun test` to confirm no tests broke. If tests break due to a version bump, investigate the breaking change and fix the code, or pick the lowest patched version that passes tests. Do not skip or delete tests.
 
             6. Run `bun run build` to confirm the build still succeeds.
 
             7. Stage all changed files and commit:
-               git add package.json bun.lockb
+               git add package.json bun.lock
                git commit -m "chore: bump dependencies to resolve Dependabot alerts [SCHEDULED]"
 
             8. Push the branch:
