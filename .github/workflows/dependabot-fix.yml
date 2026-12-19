@@ -1,18 +1,40 @@
 name: Dependabot Fix
 
+# The scheduled fix for Dependabot security alerts. See docs/pr-automation.md.
+#
+# Dependabot security updates and version updates are off in this repository
+# by choice, so an alert stays open until this workflow or a person acts on
+# it. Once a month the job counts the open alerts and, when there are any,
+# has Claude open one pull request that resolves them. The job then marks
+# that pull request ready for review, which hands it to the same gate as
+# every other pull request: Claude PR Review, then auto-merge.yml.
+#
+# GitHub disables a scheduled workflow in a public repository after 60 days
+# without repository activity, and this workflow's own runs do not count.
+# When that happens, `gh workflow enable dependabot-fix.yml` turns it back
+# on.
+
 on:
   schedule:
     # First day of each month at 09:17 UTC
     - cron: "17 9 1 * *"
   workflow_dispatch:
 
+concurrency:
+  group: dependabot-fix
+  cancel-in-progress: false
+
 jobs:
   fix:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Every write in this job goes through PR_AUTOMATION_PAT, so that the
+    # push and the pull request start the other workflows. GITHUB_TOKEN is
+    # left with read access only.
     permissions:
-      contents: write
-      pull-requests: write
-      id-token: write
+      contents: read
+    env:
+      BUN_VERSION: 1.4.5
     steps:
       - name: Check for open Dependabot alerts
         id: alerts
@@ -21,8 +43,10 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          count=$(gh api "repos/$REPO/dependabot/alerts" \
-            --jq '[.[] | select(.state == "open")] | length')
+          # gh applies --jq to each page separately, so this prints one length
+          # per page and awk adds them up.
+          count=$(gh api --paginate "repos/$REPO/dependabot/alerts?state=open&per_page=100" \
+            --jq 'length' | awk '{ s += $1 } END { print s + 0 }')
           echo "open_count=$count" >> "$GITHUB_OUTPUT"
           if [ "$count" = "0" ]; then
             echo "No open Dependabot alerts. Nothing to do."
@@ -60,14 +84,52 @@ jobs:
           fetch-depth: 1
           token: ${{ secrets.PR_AUTOMATION_PAT }}
 
+      - name: Install the pinned Bun
+        if: steps.alerts.outputs.open_count != '0'
+        id: bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Verify the pinned Bun
+        if: steps.alerts.outputs.open_count != '0'
+        env:
+          BUN_PATH: ${{ steps.bun.outputs.bun-path }}
+        run: |
+          set -euo pipefail
+          if [ ! -x "$BUN_PATH" ]; then
+            echo "::error::setup-bun did not report an executable bun-path."
+            exit 1
+          fi
+          version=$("$BUN_PATH" --version)
+          if [ "$version" != "$BUN_VERSION" ]; then
+            echo "::error::Expected Bun $BUN_VERSION at $BUN_PATH, found $version."
+            exit 1
+          fi
+          on_path=$(bun --version)
+          if [ "$on_path" != "$BUN_VERSION" ]; then
+            echo "::error::Expected the bun on PATH to be Bun $BUN_VERSION, found $on_path at $(command -v bun)."
+            exit 1
+          fi
+
+      # Fails here, before any model time is spent, if the pinned Bun cannot
+      # read bun.lock or the lockfile is out of step with package.json.
+      - name: Install dependencies from bun.lock
+        if: steps.alerts.outputs.open_count != '0'
+        run: bun install --frozen-lockfile
+
       - name: Create branch for fix
         if: steps.alerts.outputs.open_count != '0'
         run: |
           set -euo pipefail
-          branch="dependabot-fix/scheduled-$(date -u +%Y-%m-%d)"
+          # The run id and attempt keep a second run on the same day from
+          # pushing onto a branch an earlier run left behind.
+          branch="dependabot-fix/scheduled-$(date -u +%Y-%m-%d)-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           git checkout -b "$branch"
           echo "BRANCH=$branch" >> "$GITHUB_ENV"
 
+      # Keep this pin in step with claude-review.yml; the reason for it is
+      # recorded there.
       - name: Resolve Dependabot alerts with Claude
         if: steps.alerts.outputs.open_count != '0'
         uses: anthropics/claude-code-action@v1.0.88
@@ -77,8 +139,13 @@ jobs:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.PR_AUTOMATION_PAT }}
           base_branch: main
+          # Without this the action runs its own setup-bun for Bun 1.3.6, which
+          # installs into the same directory and replaces the pinned Bun.
+          path_to_bun_executable: ${{ steps.bun.outputs.bun-path }}
+          # With a prompt the action adds no tools of its own, so the file
+          # tools have to be listed for Claude to edit package.json.
           claude_args: |
-            --allowedTools "Bash(gh api:*),Bash(bun install:*),Bash(bun run build:*),Bash(bun test:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(gh pr create:*)"
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(gh api:*),Bash(gh pr create:*),Bash(bun:*),Bash(git:*)"
           prompt: |
             REPO: ${{ github.repository }}
             BRANCH: ${{ env.BRANCH }}
@@ -87,32 +154,68 @@ jobs:
             You are resolving open Dependabot security alerts for this repository. Here are your instructions:
 
             1. Fetch the list of open alerts:
-               gh api "repos/${{ github.repository }}/dependabot/alerts" --jq '[.[] | select(.state == "open")]'
+               gh api --paginate "repos/${{ github.repository }}/dependabot/alerts?state=open&per_page=100"
 
             2. For each alert, identify the affected package and the recommended fix (usually a version bump in package.json).
 
             3. Update package.json to resolve all alerts. Prefer the minimum version that satisfies each advisory — do not pin to exact versions unless the package is currently exact-pinned.
 
-            4. Run `bun install` to update bun.lockb.
+            4. Run `bun --version`. It must print ${{ env.BUN_VERSION }}, the Bun this workflow installed for the repository's lockfile. If it prints anything else, stop without committing or opening a pull request. Otherwise run `bun install` to update bun.lock. Never edit bun.lock by hand.
 
-            5. Run `bun test` to confirm no tests broke. If tests break due to a version bump, investigate the breaking change and fix the code, or pick the lowest patched version that passes tests. Do not skip or delete tests.
+            5. Run `bun run check` (typecheck and tests) to confirm nothing broke. If it fails due to a version bump, investigate the breaking change and fix the code, or pick the lowest patched version that passes. Do not skip or delete tests.
 
             6. Run `bun run build` to confirm the build still succeeds.
 
             7. Stage all changed files and commit:
-               git add package.json bun.lockb
+               git add package.json bun.lock
                git commit -m "chore: bump dependencies to resolve Dependabot alerts [SCHEDULED]"
 
             8. Push the branch:
                git push origin "${{ env.BRANCH }}"
 
-            9. Open a pull request against main with this exact title format (replace N with the actual count):
+            9. Open a pull request against main as a draft (`gh pr create --draft`) with this exact title format (replace N with the actual count):
                "chore: resolve N Dependabot security alert(s) [SCHEDULED]"
 
                Body should list each resolved alert (package, old version, new version, CVE/advisory ID if available).
+
+               Leave the pull request a draft. The workflow marks it ready for review after you finish.
 
             Important constraints:
             - Never use `@ts-ignore`, `@ts-expect-error`, or `as any`.
             - Do not hard-wrap prose at a fixed column width anywhere.
             - Do not include any real usernames in committed content.
             - If you cannot resolve an alert without breaking tests or the build, note it clearly in the PR body but still open the PR for the alerts you could resolve.
+
+      - name: Require the fix pull request and send it to review
+        if: steps.alerts.outputs.open_count != '0'
+        env:
+          GH_TOKEN: ${{ secrets.PR_AUTOMATION_PAT }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          pr=$(gh pr list --repo "$REPO" --state open --base main --head "$BRANCH" \
+            --json number --jq '.[0].number // empty')
+          if [ -z "$pr" ]; then
+            echo "::error::Claude finished without opening a pull request from $BRANCH. The alerts are still open; read the log of the previous step."
+            exit 1
+          fi
+
+          # Claude PR Review starts on `ready_for_review`, an event only a
+          # draft can produce. The prompt asks for a draft. If the pull request
+          # was opened ready instead, enforce-draft.yml is converting it in a
+          # parallel run, so wait for the draft state before marking it ready.
+          draft=false
+          for _ in $(seq 1 30); do
+            draft=$(gh pr view "$pr" --repo "$REPO" --json isDraft --jq '.isDraft')
+            if [ "$draft" = "true" ]; then
+              break
+            fi
+            sleep 10
+          done
+          if [ "$draft" != "true" ]; then
+            echo "::error::Pull request #$pr was opened ready for review and enforce-draft.yml did not convert it to a draft within 5 minutes, so no review has started. Convert it to a draft and mark it ready again to start one."
+            exit 1
+          fi
+
+          gh pr ready "$pr" --repo "$REPO"
+          echo "Pull request #$pr is ready for review. Claude PR Review runs next, and auto-merge.yml merges it on a PASS with green checks."

@@ -60,6 +60,7 @@ Bun loads `.env` automatically — no extra dependencies required.
   enforce-draft.yml           # Auto-converts new PRs to draft (see docs/pr-automation.md)
   auto-merge.yml              # Squash-merge gate after CI + Claude review (see docs/pr-automation.md)
   claude-fix.yml              # Runs claude-code-action when a PR comment contains @claude
+  dependabot-fix.yml          # Monthly: Claude opens one PR that resolves open Dependabot alerts (see docs/pr-automation.md)
 src/
   index.ts                    # Entry point — wires CLI
   cli.ts                      # Commander setup, option parsing
@@ -293,4 +294,6 @@ In addition to CI Build, the repo has five PR-automation workflows:
 - **`auto-merge.yml`** — triggered by `workflow_run` completion of `CI Build` or `Claude PR Review`. Approves and squash-merges the PR only if every gate passes.
 - **`claude-fix.yml`** — triggered by PR comments containing `@claude`. Runs `anthropics/claude-code-action` to push fixes directly to the branch.
 
-See `docs/pr-automation.md` for the full happy path, required secrets, and the bypass procedure.
+One more workflow, `dependabot-fix.yml`, runs on a schedule instead of on pull request events. On the first day of each month it counts the open Dependabot security alerts and, when there are any, has `anthropics/claude-code-action` open one pull request that resolves them. It then marks that pull request ready for review, so it goes through `claude-review.yml` and `auto-merge.yml` without a person. Dependabot security updates and version updates are off in this repository by choice (there is no `.github/dependabot.yml`), so this workflow is the only automation that acts on alerts. GitHub disables its schedule after 60 days without repository activity; re-enable it with `gh workflow enable dependabot-fix.yml`.
+
+See `docs/pr-automation.md` for the full happy path, required secrets, the scheduled Dependabot fix, and the bypass procedure.

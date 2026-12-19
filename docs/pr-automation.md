@@ -28,6 +28,7 @@ If you decide mid-review that a PR needs more work, **convert it back to a draft
 - `.github/workflows/claude-review.yml` — runs the Anthropic action when a PR is synchronized or marked ready for review. Skipped while the PR is a draft. Does not trigger on `opened`: `enforce-draft.yml` converts new PRs to drafts in parallel, but both workflows see the same frozen event payload, so a Claude run triggered by `opened` would proceed before the draft conversion is visible. Triggering only on `ready_for_review` / `synchronize` sidesteps that race.
 - `.github/workflows/auto-merge.yml` — the gate. Triggered by `workflow_run` completion of either `CI Build` or `Claude PR Review`.
 - `.github/workflows/claude-fix.yml` — on-demand. Fires when a PR comment contains `@claude`; runs `claude-code-action` to push code changes directly to the branch.
+- `.github/workflows/dependabot-fix.yml`: monthly, and on manual dispatch. When Dependabot security alerts are open, Claude opens one pull request that resolves them, and the workflow marks it ready for review. See [Scheduled Dependabot fix](#scheduled-dependabot-fix).
 
 ## Required secrets
 
@@ -35,8 +36,10 @@ Both stored as repo-level Actions secrets.
 
 | Secret | What it is | Used by |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | API key from `console.anthropic.com/settings/keys` | `claude-review.yml`, `claude-fix.yml` |
-| `PR_AUTOMATION_PAT` | Fine-grained PAT scoped to this repo with `Contents: write` and `Pull requests: write` | `enforce-draft.yml`, `auto-merge.yml`, `claude-fix.yml` |
+| `ANTHROPIC_API_KEY` | API key from `console.anthropic.com/settings/keys` | `claude-review.yml`, `claude-fix.yml`, `dependabot-fix.yml` |
+| `PR_AUTOMATION_PAT` | Fine-grained PAT scoped to this repo with `Contents: write`, `Pull requests: write` and `Dependabot alerts: read` | `enforce-draft.yml`, `auto-merge.yml`, `claude-fix.yml`, `dependabot-fix.yml` |
+
+`Dependabot alerts: read` is there for `dependabot-fix.yml`, which lists the open alerts with the PAT. When you rotate the PAT, keep that permission, or the scheduled run fails at its first step.
 
 The PAT is shared by both PR-automation workflows. `enforce-draft.yml` needs it because the default `GITHUB_TOKEN` is not permitted to call the `convertPullRequestToDraft` GraphQL mutation — it returns `Resource not accessible by integration` even with `pull-requests: write`. `auto-merge.yml` needs it so that any downstream workflows triggered by a push to `main` will still fire (the default token does not trigger downstream workflows — that is deliberate in GitHub to prevent loops). For this repo right now, the default token would also work for the auto-merge step itself because nothing runs on push to `main` that isn't already running on the PR; reusing the same PAT is both future-proofing and simpler than juggling two secrets.
 
@@ -56,6 +59,25 @@ The auto-merge gate pulls the *last* comment on the PR containing that pattern a
 CI Build runs when you push commits; Claude PR Review runs when you click "Ready for review". They complete at different times, but `Auto Merge` is triggered by the completion of either one. When the first one finishes, `Auto Merge` runs and checks whether both gates have passed — if not, it logs and exits. When the second one finishes, `Auto Merge` runs again with both signals available and merges.
 
 The `concurrency` block in `auto-merge.yml` groups by head SHA, so two runs for the same commit won't race each other.
+
+## Scheduled Dependabot fix
+
+`dependabot-fix.yml` produces the one pull request in this setup that no person opens. It runs on the first day of each month, and on manual dispatch (`gh workflow run dependabot-fix.yml`):
+
+1. It counts the open Dependabot security alerts. With none open, the run ends there in a few seconds without calling the model.
+2. With alerts open, it closes any earlier pull request whose title ends in `[SCHEDULED]`, checks out `main`, installs the Bun version pinned in the workflow's `BUN_VERSION`, and creates a branch named `dependabot-fix/scheduled-<date>-<run id>-<attempt>`.
+3. Claude reads the alerts, bumps the affected dependencies, runs `bun run check` and `bun run build`, pushes the branch, and opens one draft pull request titled `chore: resolve N Dependabot security alert(s) [SCHEDULED]`.
+4. The last step fails the run if no pull request is open from that branch. Otherwise it marks the pull request ready for review.
+
+That puts the pull request at step 4 of the happy path above, with the workflow in place of the person who clicks "Ready for review": `ready_for_review` starts `Claude PR Review`, and `Auto Merge` squash-merges it on a `REVIEW: PASS` with green checks. Nobody has to act unless a gate fails. A pull request that fails review or CI stays open until you deal with it, or until the next monthly run closes it as superseded and opens a fresh one from current `main`.
+
+Things to know about it:
+
+- **The workflow marks its own pull request ready.** Every other pull request waits as a draft for you to click "Ready for review". Nobody is present at a scheduled run, so without this step the fix would sit as a draft until the next run replaced it. The step uses `PR_AUTOMATION_PAT` because an event caused by the default `GITHUB_TOKEN` does not start other workflows, and `ready_for_review` is the event that starts the review. Claude is asked to open the pull request as a draft, so `enforce-draft.yml` has nothing to convert. If it is opened ready anyway, the step waits up to five minutes for `enforce-draft.yml` to convert it and only then marks it ready, since marking a pull request ready before it has become a draft fires no event.
+- **Dependabot's own updates are off by choice.** The repository has no `.github/dependabot.yml`, and Dependabot security updates are disabled in the repository settings, so Dependabot opens no pull requests here. Dependabot alerts are on. They are the only input, and this workflow is the only automation that acts on them.
+- **The Bun version is pinned.** `claude-code-action` would otherwise bring its own, older Bun, so the workflow installs the version in `BUN_VERSION`, checks that it is the one on `PATH`, and passes it to the action. If `bun.lock` is ever regenerated with a newer Bun in a format the pinned one cannot read, the run fails at `bun install --frozen-lockfile`. Raise `BUN_VERSION` to fix it.
+- **GitHub disables the schedule after 60 days without repository activity.** In a public repository GitHub turns off a scheduled workflow once the repository has seen no activity for 60 days. The workflow's own monthly runs do not count: after the last push in April 2026 it ran on schedule three more times and was then disabled. New commits do count, so the schedule survives for as long as work lands here at least every two months, and stops when the repository goes quiet. GitHub sends a warning email shortly before it disables the workflow. While disabled, the workflow shows as `disabled_inactivity` in `gh workflow list --all` and does not run on schedule or on manual dispatch. To turn it back on, run `gh workflow enable dependabot-fix.yml` (or use "Enable workflow" on its page in the Actions tab), then `gh workflow run dependabot-fix.yml` to catch up on alerts that arrived in the meantime. The practical routine: when GitHub notifies you of a new Dependabot alert on a repository you have not touched for a while, run those two commands.
+- **The workflow does not keep itself enabled.** A run could re-enable its own workflow through the API to restart the 60 days, which is what the `gautamkrishnar/keepalive-workflow` action did. GitHub disabled that action's repository in April 2025 as a Terms of Service violation for circumventing the inactivity policy, so this repository does not do the same thing by hand.
 
 ## Overriding the automation
 
