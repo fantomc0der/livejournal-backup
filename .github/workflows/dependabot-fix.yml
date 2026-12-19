@@ -6,13 +6,19 @@ on:
     - cron: "17 9 1 * *"
   workflow_dispatch:
 
+concurrency:
+  group: dependabot-fix
+  cancel-in-progress: false
+
 jobs:
   fix:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Every write in this job goes through PR_AUTOMATION_PAT, so that the
+    # push and the pull request start the other workflows. GITHUB_TOKEN is
+    # left with read access only.
     permissions:
-      contents: write
-      pull-requests: write
-      id-token: write
+      contents: read
     env:
       BUN_VERSION: 1.4.5
     steps:
