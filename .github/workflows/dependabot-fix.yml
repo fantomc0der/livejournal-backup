@@ -133,8 +133,6 @@ jobs:
       - name: Resolve Dependabot alerts with Claude
         if: steps.alerts.outputs.open_count != '0'
         uses: anthropics/claude-code-action@v1.0.88
-        env:
-          ALERT_COUNT: ${{ steps.alerts.outputs.open_count }}
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ secrets.PR_AUTOMATION_PAT }}
@@ -166,9 +164,10 @@ jobs:
 
             6. Run `bun run build` to confirm the build still succeeds.
 
-            7. Stage all changed files and commit:
-               git add package.json bun.lock
+            7. Stage the whole fix and commit. Run `git status --short` to see what changed. The fix is package.json, bun.lock, and every source or test file you edited or added in step 5. Stage those files by path and nothing else: no scratch files, and no file you did not create or change yourself.
+               git add package.json bun.lock <every other file that is part of the fix>
                git commit -m "chore: bump dependencies to resolve Dependabot alerts [SCHEDULED]"
+               Then run `git status --short` again. If it still lists a file that is part of the fix, stage it and run `git commit --amend --no-edit` before you push.
 
             8. Push the branch:
                git push origin "${{ env.BRANCH }}"

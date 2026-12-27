@@ -66,7 +66,7 @@ The `concurrency` block in `auto-merge.yml` groups by head SHA, so two runs for 
 
 1. It counts the open Dependabot security alerts. With none open, the run ends there in a few seconds without calling the model.
 2. With alerts open, it closes any earlier pull request whose title ends in `[SCHEDULED]`, checks out `main`, installs the Bun version pinned in the workflow's `BUN_VERSION`, and creates a branch named `dependabot-fix/scheduled-<date>-<run id>-<attempt>`.
-3. Claude reads the alerts, bumps the affected dependencies, runs `bun run check` and `bun run build`, pushes the branch, and opens one draft pull request titled `chore: resolve N Dependabot security alert(s) [SCHEDULED]`.
+3. Claude reads the alerts, bumps the affected dependencies, and runs `bun run check` and `bun run build`, fixing any code that a bump breaks. It commits `package.json`, `bun.lock` and whatever source or test files that fix needed, pushes the branch, and opens one draft pull request titled `chore: resolve N Dependabot security alert(s) [SCHEDULED]`.
 4. The last step fails the run if no pull request is open from that branch. Otherwise it marks the pull request ready for review.
 
 That puts the pull request at step 4 of the happy path above, with the workflow in place of the person who clicks "Ready for review": `ready_for_review` starts `Claude PR Review`, and `Auto Merge` squash-merges it on a `REVIEW: PASS` with green checks. Nobody has to act unless a gate fails. A pull request that fails review or CI stays open until you deal with it, or until the next monthly run closes it as superseded and opens a fresh one from current `main`.
