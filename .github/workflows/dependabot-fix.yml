@@ -134,7 +134,7 @@ jobs:
         if: steps.alerts.outputs.open_count != '0'
         uses: anthropics/claude-code-action@v1.0.88
         with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.PR_AUTOMATION_PAT }}
           base_branch: main
           # Without this the action runs its own setup-bun for Bun 1.3.6, which
