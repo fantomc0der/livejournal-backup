@@ -1,6 +1,7 @@
 .env
 
 .claude/settings.local.json
+.claude/worktrees/
 .sisyphus/
 .kilo/
 .omc/
