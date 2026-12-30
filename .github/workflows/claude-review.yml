@@ -31,7 +31,7 @@ jobs:
       # Bump to the first release that contains PR #1186 once it merges (expected v1.0.106+).
       - uses: anthropics/claude-code-action@v1.0.88
         with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           base_branch: ${{ github.event.pull_request.base.ref }}
           # Required for use_sticky_comment to work alongside `prompt:` — see https://github.com/anthropics/claude-code-action/issues/1108
           track_progress: true

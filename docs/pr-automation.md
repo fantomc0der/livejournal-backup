@@ -36,8 +36,10 @@ Both stored as repo-level Actions secrets.
 
 | Secret | What it is | Used by |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | API key from `console.anthropic.com/settings/keys` | `claude-review.yml`, `claude-fix.yml`, `dependabot-fix.yml` |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Token for a Claude subscription, made by running `claude setup-token` | `claude-review.yml`, `claude-fix.yml`, `dependabot-fix.yml` |
 | `PR_AUTOMATION_PAT` | Fine-grained PAT scoped to this repo with `Contents: write`, `Pull requests: write` and `Dependabot alerts: read` | `enforce-draft.yml`, `auto-merge.yml`, `claude-fix.yml`, `dependabot-fix.yml` |
+
+The Claude token is a subscription token and not an API key on purpose. The action runs Claude Code, and the API credits that come with a Claude subscription do not pay for Claude Code, so an API key spends purchased credits only and every run fails with "Credit balance is too low" once those are gone. With the token, runs count against the usage limits of the plan of whoever ran `claude setup-token`, which they share with that person's own sessions.
 
 `Dependabot alerts: read` is there for `dependabot-fix.yml`, which lists the open alerts with the PAT. When you rotate the PAT, keep that permission, or the scheduled run fails at its first step.
 
